@@ -154,7 +154,7 @@ final class ScrollProbe {
         // Still in the same scroll area (and that app's window is still on top there): nothing to look up again.
         // An unreadable frame means the app is busy, so keep the target rather than lose it.
         if case .scrollable = kind, let a = areaEl, topWindow(at: p)?.pid == areaPid {
-            if let f = frame(a), !f.contains(p) {} else { targetPoint = p; targetTime = now; return }
+            if let f = AX.frame(a), !f.contains(p) {} else { targetPoint = p; targetTime = now; return }
         }
         let (k, d) = classify(p)
         // A failed lookup near the previous area (a timeout, or a broken accessibility chain) must not erase it.
@@ -177,7 +177,7 @@ final class ScrollProbe {
 
     private func read(_ s: Source) -> Double? {
         switch s {
-        case .bar(let bar, _): return (attr(bar, kAXValueAttribute) as? NSNumber)?.doubleValue
+        case .bar(let bar, _): return AX.double(bar, kAXValueAttribute)
         case .content(let area, _): return contentTop(area)
         }
     }
@@ -186,38 +186,24 @@ final class ScrollProbe {
 
     /// A real vertical scroll bar: it reports a value and is enabled with a non-empty frame (Word's is a dummy).
     private func usableBar(of area: AXUIElement) -> AXUIElement? {
-        guard let bar = attr(area, kAXVerticalScrollBarAttribute) else { return nil }
-        let b = bar as! AXUIElement
-        guard (attr(b, kAXValueAttribute) as? NSNumber) != nil else { return nil }
-        if let en = attr(b, kAXEnabledAttribute) as? NSNumber, !en.boolValue { return nil }
-        if let f = frame(b), f.width <= 0 || f.height <= 0 { return nil }
+        guard let b = AX.element(area, kAXVerticalScrollBarAttribute),
+              AX.double(b, kAXValueAttribute) != nil else { return nil }
+        if AX.bool(b, kAXEnabledAttribute) == false { return nil }
+        if let f = AX.frame(b), f.width <= 0 || f.height <= 0 { return nil }
         return b
     }
 
     /// Top of one element of the scrolled content, in screen coordinates (it shifts as the content scrolls).
     /// The element is picked once per scroll area and then re-read cheaply.
     private func contentTop(_ area: AXUIElement) -> Double? {
-        if let a = contentAnchor, let y = positionY(a) { return y }
-        let kids = (attr(area, "AXVisibleChildren") as? [AXUIElement]) ?? (attr(area, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        if let a = contentAnchor, let pt = AX.position(a) { return Double(pt.y) }
+        let kids = AX.elements(area, "AXVisibleChildren") ?? AX.elements(area, kAXChildrenAttribute) ?? []
         for k in kids.prefix(4) {
-            guard let f = frame(k), f.height > 0 else { continue }
+            guard let f = AX.frame(k), f.height > 0 else { continue }
             contentAnchor = k
             return Double(f.minY)
         }
         return nil
-    }
-
-    private func positionY(_ el: AXUIElement) -> Double? {
-        guard let pv = attr(el, kAXPositionAttribute) else { return nil }
-        var pt = CGPoint.zero
-        return AXValueGetValue(pv as! AXValue, .cgPoint, &pt) ? Double(pt.y) : nil
-    }
-
-    private func frame(_ el: AXUIElement) -> CGRect? {
-        guard let pv = attr(el, kAXPositionAttribute), let sv = attr(el, kAXSizeAttribute) else { return nil }
-        var pt = CGPoint.zero, sz = CGSize.zero
-        guard AXValueGetValue(pv as! AXValue, .cgPoint, &pt), AXValueGetValue(sv as! AXValue, .cgSize, &sz) else { return nil }
-        return CGRect(origin: pt, size: sz)
     }
 
     private func classify(_ p: CGPoint) -> (Kind, String) {
@@ -235,13 +221,13 @@ final class ScrollProbe {
         appID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "pid\(pid)"
         AXUIElementSetMessagingTimeout(el, 0.08)
         for _ in 0..<80 {
-            if (attr(el, kAXRoleAttribute) as? String) == "AXScrollArea", let r = source(for: el, pid: pid) { return r }
-            guard let parent = attr(el, kAXParentAttribute) else { break }
-            el = parent as! AXUIElement
+            if AX.role(el) == "AXScrollArea", let r = source(for: el, pid: pid) { return r }
+            guard let parent = AX.parent(el) else { break }
+            el = parent
         }
         // Some elements (Preview's PDF text, for one) have a broken parent chain. Search their window instead.
-        if let w = (attr(start, kAXWindowAttribute) ?? attr(start, kAXTopLevelUIElementAttribute)) {
-            if let area = innermostScrollArea(in: w as! AXUIElement, at: p), let r = source(for: area, pid: pid) {
+        if let w = AX.element(start, kAXWindowAttribute) ?? AX.element(start, kAXTopLevelUIElementAttribute) {
+            if let area = innermostScrollArea(in: w, at: p), let r = source(for: area, pid: pid) {
                 return (r.0, r.1 + " (via window)")
             }
         }
@@ -254,7 +240,7 @@ final class ScrollProbe {
         if contentTop(area) != nil {
             areaEl = area; areaPid = pid
             // An app that publishes its visible children keeps them up to date as it scrolls.
-            if attr(area, "AXVisibleChildren") != nil { trustedContent.insert(pid) }
+            if AX.attr(area, "AXVisibleChildren") != nil { trustedContent.insert(pid) }
             return (.scrollable(.content(area, pid)), "\(appID) content-frame")
         }
         return nil
@@ -268,22 +254,17 @@ final class ScrollProbe {
         func walk(_ el: AXUIElement, _ depth: Int) {
             guard depth < 9, visited < 250 else { return }
             visited += 1
-            if (attr(el, kAXRoleAttribute) as? String) == "AXScrollArea", let f = frame(el), f.contains(p) {
+            if AX.role(el) == "AXScrollArea", let f = AX.frame(el), f.contains(p) {
                 let a = f.width * f.height
                 if best == nil || a < best!.area { best = (el, a) }
             }
-            for k in (attr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
-                if let f = frame(k), !f.contains(p) { continue }
+            for k in AX.elements(el, kAXChildrenAttribute) ?? [] {
+                if let f = AX.frame(k), !f.contains(p) { continue }
                 walk(k, depth + 1)
             }
         }
         walk(window, 0)
         return best?.el
-    }
-
-    private func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
-        var v: CFTypeRef?
-        return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
     }
 
     // MARK: Window list (public API, no permission needed)

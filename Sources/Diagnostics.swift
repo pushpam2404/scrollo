@@ -16,19 +16,7 @@ enum Diagnostics {
         }
     }
 
-    private static func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
-        var v: CFTypeRef?
-        return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
-    }
-
     private static func log(_ s: String) { dlog("PROBE " + s) }
-
-    private static func frame(_ el: AXUIElement) -> CGRect? {
-        guard let pv = attr(el, kAXPositionAttribute), let sv = attr(el, kAXSizeAttribute) else { return nil }
-        var p = CGPoint.zero, sz = CGSize.zero
-        guard AXValueGetValue(pv as! AXValue, .cgPoint, &p), AXValueGetValue(sv as! AXValue, .cgSize, &sz) else { return nil }
-        return CGRect(origin: p, size: sz)
-    }
 
     private static func run(_ cmd: String) {
         var id = ""
@@ -46,7 +34,7 @@ enum Diagnostics {
         Thread.sleep(forTimeInterval: 1.0)
 
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        guard let wins = attr(axApp, kAXWindowsAttribute) as? [AXUIElement], let win = wins.first, let f = frame(win) else {
+        guard let wins = AX.elements(axApp, kAXWindowsAttribute), let win = wins.first, let f = AX.frame(win) else {
             log("no window with a frame"); return
         }
         let pt = CGPoint(x: f.midX, y: f.minY + f.height * 0.6)
@@ -59,33 +47,32 @@ enum Diagnostics {
         var bars: [(String, AXUIElement)] = []
         var firstArea: AXUIElement?
         for depth in 0..<60 {
-            let role = attr(el, kAXRoleAttribute) as? String ?? "?"
+            let role = AX.role(el) ?? "?"
             if role == "AXScrollArea" {
                 if firstArea == nil { firstArea = el }
                 var names: CFArray?; AXUIElementCopyAttributeNames(el, &names)
                 log("depth \(depth) AXScrollArea attrs=\((names as? [String]) ?? [])")
                 for key in [kAXVerticalScrollBarAttribute, kAXHorizontalScrollBarAttribute] {
-                    guard let bar = attr(el, key) else { log("  \(key): none"); continue }
-                    let b = bar as! AXUIElement
+                    guard let b = AX.element(el, key) else { log("  \(key): none"); continue }
                     var bn: CFArray?; AXUIElementCopyAttributeNames(b, &bn)
-                    log("  \(key): value=\(String(describing: attr(b, kAXValueAttribute))) min=\(String(describing: attr(b, kAXMinValueAttribute))) max=\(String(describing: attr(b, kAXMaxValueAttribute))) enabled=\(String(describing: attr(b, kAXEnabledAttribute))) frame=\(String(describing: frame(b)))")
+                    log("  \(key): value=\(String(describing: AX.attr(b, kAXValueAttribute))) min=\(String(describing: AX.attr(b, kAXMinValueAttribute))) max=\(String(describing: AX.attr(b, kAXMaxValueAttribute))) enabled=\(String(describing: AX.attr(b, kAXEnabledAttribute))) frame=\(String(describing: AX.frame(b)))")
                     log("  \(key) attrs=\((bn as? [String]) ?? [])")
                     if key == kAXVerticalScrollBarAttribute { bars.append(("depth\(depth)", b)) }
                 }
             } else if depth < 6 { log("depth \(depth) \(role)") }
-            guard let parent = attr(el, kAXParentAttribute) else { break }
-            el = parent as! AXUIElement
+            guard let parent = AX.parent(el) else { break }
+            el = parent
         }
         func contentSig() -> String {
             guard let a = firstArea else { return "no area" }
-            let kids = (attr(a, "AXVisibleChildren") as? [AXUIElement]) ?? (attr(a, kAXChildrenAttribute) as? [AXUIElement]) ?? []
-            let fs = kids.prefix(8).compactMap { frame($0) }.filter { $0.height > 0 }
+            let kids = AX.elements(a, "AXVisibleChildren") ?? AX.elements(a, kAXChildrenAttribute) ?? []
+            let fs = kids.prefix(8).compactMap { AX.frame($0) }.filter { $0.height > 0 }
             guard let top = fs.map({ $0.minY }).min(), let bot = fs.map({ $0.maxY }).max() else { return "kids=\(kids.count) no frames" }
             return "kids=\(kids.count) top=\(Int(top)) bottom=\(Int(bot))"
         }
         if bars.isEmpty { log("no vertical scroll bar found; content only: \(contentSig())") }
 
-        func read() -> String { contentSig() + " | " + bars.map { "\($0.0)=" + (((attr($0.1, kAXValueAttribute) as? NSNumber)?.doubleValue).map { String(format: "%.5f", $0) } ?? "nil") }.joined(separator: " ") }
+        func read() -> String { contentSig() + " | " + bars.map { "\($0.0)=" + (AX.double($0.1, kAXValueAttribute).map { String(format: "%.5f", $0) } ?? "nil") }.joined(separator: " ") }
         func post(_ dy: Int32) {
             CGWarpMouseCursorPosition(pt)
             guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0) else { return }
