@@ -153,8 +153,9 @@ final class ScrollProbe {
     private func retarget(_ p: CGPoint, _ now: Date) {
         // Still in the same scroll area (and that app's window is still on top there): nothing to look up again.
         // An unreadable frame means the app is busy, so keep the target rather than lose it.
-        if case .scrollable = kind, let a = areaEl, topWindow(at: p)?.pid == areaPid {
-            if let f = AX.frame(a), !f.contains(p) {} else { targetPoint = p; targetTime = now; return }
+        if case .scrollable = kind, let a = areaEl, topWindow(at: p)?.pid == areaPid,
+           AX.frame(a)?.contains(p) != false {
+            targetPoint = p; targetTime = now; return
         }
         let (k, d) = classify(p)
         // A failed lookup near the previous area (a timeout, or a broken accessibility chain) must not erase it.
@@ -226,12 +227,12 @@ final class ScrollProbe {
             el = parent
         }
         // Some elements (Preview's PDF text, for one) have a broken parent chain. Search their window instead.
-        if let w = AX.element(start, kAXWindowAttribute) ?? AX.element(start, kAXTopLevelUIElementAttribute) {
-            if let area = innermostScrollArea(in: w, at: p), let r = source(for: area, pid: pid) {
-                return (r.0, r.1 + " (via window)")
-            }
+        guard let w = AX.element(start, kAXWindowAttribute) ?? AX.element(start, kAXTopLevelUIElementAttribute),
+              let area = innermostScrollArea(in: w, at: p),
+              let r = source(for: area, pid: pid) else {
+            return (.unknown, "\(appID) no scroll info")
         }
-        return (.unknown, "\(appID) no scroll info")
+        return (r.0, r.1 + " (via window)")
     }
 
     private func source(for area: AXUIElement, pid: pid_t) -> (Kind, String)? {
@@ -256,7 +257,11 @@ final class ScrollProbe {
             visited += 1
             if AX.role(el) == "AXScrollArea", let f = AX.frame(el), f.contains(p) {
                 let a = f.width * f.height
-                if best == nil || a < best!.area { best = (el, a) }
+                if let b = best {
+                    if a < b.area { best = (el, a) }
+                } else {
+                    best = (el, a)
+                }
             }
             for k in AX.elements(el, kAXChildrenAttribute) ?? [] {
                 if let f = AX.frame(k), !f.contains(p) { continue }
